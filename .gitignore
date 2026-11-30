@@ -1,0 +1,7 @@
+node_modules
+dist
+# scripts/setup-assets.mjs が作る（wasm は node_modules の写し、モデルは公式配布元から取る）
+public/ort
+public/models
+*.part
+.DS_Store
