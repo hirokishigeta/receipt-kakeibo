@@ -12,7 +12,7 @@ if (shots) mkdirSync(shots, { recursive: true });
 const EXPECT = [
   { button: "スーパー（正面）", store: "スーパーあおぞら", date: "2026-11-28", total: "1453", category: "食費", items: 7 },
   { button: "コンビニ（斜めから撮影）", store: "ファミリーストア", date: "2026-11-29", total: "841", category: "食費", items: 5 },
-  { button: "カフェ（傾いて撮影）", store: "珈琲館こもれび", date: "2026-11-30", total: "2937", category: "外食", items: 4 },
+  { button: "カフェ（傾いて撮影）", store: "珈琲館こもれび", date: "2026-11-30", total: "2937", category: "外食", items: 5 },
 ];
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });

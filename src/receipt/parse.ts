@@ -19,9 +19,22 @@ interface Row {
 
 const MAX_AMOUNT = 9_999_999;
 
+// PP-OCR は中国語も読むモデルなので、日本語の字を簡体字で返すことがある。レシートに出る字だけ戻す。
+const SIMPLIFIED: Record<string, string> = {
+  费: "費", 课: "課", 对: "対", 计: "計", 额: "額", 现: "現", 钱: "銭", 电: "電", 话: "話", 领: "領",
+  书: "書", 买: "買", 减: "減", 轻: "軽", 还: "還", 预: "預", 钓: "釣", 值: "値", 发: "発", 东: "東",
+  样: "様", 个: "個", 总: "総", 号: "号", 证: "証", 录: "録", 责: "責", 当: "当", 店: "店", 饮: "飲",
+  药: "薬", 团: "団", 鱼: "魚", 鸡: "鶏", 面: "麺", 饭: "飯", 丝: "糸", 绿: "緑", 红: "紅", 盐: "塩",
+  酱: "醤", 糕: "糕", 乐: "楽", 气: "気", 国: "国", 产: "産", 无: "無", 净: "浄", 剂: "剤", 纸: "紙",
+  袋: "袋", 济: "済", 税: "税", 込: "込", 円: "円", 圆: "円", 铁: "鉄", 车: "車", 驿: "駅", 时: "時",
+  间: "間", 营: "営", 业: "業", 会: "会", 员: "員", 优: "優", 惠: "恵", 割: "割", 张: "張", 两: "両",
+};
+const SIMPLIFIED_RE = new RegExp(`[${Object.keys(SIMPLIFIED).join("")}]`, "g");
+
 export function normalizeText(text: string): string {
   return text
     .normalize("NFKC")
+    .replace(SIMPLIFIED_RE, (c) => SIMPLIFIED[c])
     .replace(/[\\￥]/g, "¥")
     .replace(/\s+/g, " ")
     .trim();
@@ -106,8 +119,10 @@ export function parseAmount(raw: string): number | null {
 // 金額の後ろに付く税の印など（外・内・軽・※・* …）。
 const TAX_MARK = "[\\s外内軽非込税※*＊◎)）]*";
 const AMOUNT_BODY = "[-−▲△]?\\s?¥?\\s?[-−]?\\d{1,3}(?:[,.]\\s?\\d{3})+|[-−▲△]?\\s?¥?\\s?[-−]?\\d+";
-const ONLY_AMOUNT = new RegExp(`^[(（]?(${AMOUNT_BODY})\\s?円?${TAX_MARK}$`);
-const TRAILING_AMOUNT = new RegExp(`^(.*?)(?:\\s+|(?=¥))(${AMOUNT_BODY})\\s?円?${TAX_MARK}$`);
+// 金額の前に付く印（セブン-イレブンなどの「*130」＝軽減税率）。
+const LEAD_MARK = "[*※◎軽]?\\s?";
+const ONLY_AMOUNT = new RegExp(`^[(（]?${LEAD_MARK}(${AMOUNT_BODY})\\s?円?${TAX_MARK}$`);
+const TRAILING_AMOUNT = new RegExp(`^(.*?)(?:\\s+|(?=¥)|(?=[*※◎]\\s?[¥\\d]))${LEAD_MARK}(${AMOUNT_BODY})\\s?円?${TAX_MARK}$`);
 
 /** 行を「名前」と「右端の金額」に分ける。 */
 export function splitAmount(row: Pick<Row, "cells" | "text">): { label: string; amount: number | null } {
@@ -158,6 +173,9 @@ const squash = (s: string) => s.replace(/\s/g, "");
 
 const TOTAL_KEY = /合計|お買上げ?計|お会計|ご請求|お支払(?:い)?(?:金額|合計)|領収金額|税込計/;
 const NOT_TOTAL = /小計|点数|対象|内税|外税|消費税|ポイント|値引|割引/;
+// 税抜きの値段に後から足される税（「消費税等(8%) ¥21」）。内税・対象額の行は足さない。
+const OUTER_TAX = /消費税|外税/;
+const INNER_TAX = /内|対象|小計|合計|込/;
 const SUBTOTAL_KEY = /小計/;
 const TENDER_KEY = /お?預か?り|お預|現金|クレジット|電子マネー|支払/;
 const CHANGE_KEY = /お?釣り?銭?|おつり/;
@@ -174,6 +192,8 @@ function cleanItemName(label: string): string {
     .replace(/^[\s※*＊◎軽外内・]+/, "")
     .replace(/[\s※*＊◎]+$/, "")
     .replace(/^\d{4,}\s*/, "")
+    // カタカナに挟まれた「-」は長音（コカコ-ラ → コカコーラ）
+    .replace(/(?<=[\u30a0-\u30ff])[-−‐–—](?=[\u30a0-\u30ff])/g, "ー")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -200,8 +220,12 @@ export function parseReceipt(lines: OcrLine[]): ParsedReceipt {
   let subtotal: number | null = null;
   let tender: number | null = null;
   let change: number | null = null;
+  let outerTax = 0;
   keys.forEach((key, i) => {
-    if (TOTAL_KEY.test(key) && !NOT_TOTAL.test(key)) {
+    if (OUTER_TAX.test(key) && !INNER_TAX.test(key)) {
+      const amount = amountNear(rows, i);
+      if (amount !== null && amount > 0) outerTax += amount;
+    } else if (TOTAL_KEY.test(key) && !NOT_TOTAL.test(key)) {
       const amount = amountNear(rows, i);
       if (amount !== null && amount > 0 && (total === null || amount > total)) {
         total = amount;
@@ -246,6 +270,12 @@ export function parseReceipt(lines: OcrLine[]): ParsedReceipt {
     }
     if (firstItemRow < 0) firstItemRow = pendingName ? i - 1 : i;
     pendingName = "";
+  }
+
+  // 税抜きの品目＋外税が合計にちょうど合うなら、税を 1 行足して品目の合計を合わせる
+  const itemsSum = items.reduce((s, it) => s + it.price, 0);
+  if (total !== null && outerTax > 0 && items.length > 0 && itemsSum + outerTax === total) {
+    items.push({ name: "消費税", price: outerTax });
   }
 
   // 合計の代わり：預り−釣り → 小計 → 品目の合計 → いちばん大きい ¥ の金額
